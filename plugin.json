@@ -1,0 +1,7 @@
+{
+  "name": "antigravity-quota-rings",
+  "displayName": "Antigravity Dual Quota Rings",
+  "version": "1.0.0",
+  "description": "在 Antigravity 聊天输入框底部工具栏实时显示当前模型所属额度池的周剩余额度与五小时剩余额度双圆环指示器，零修改安装目录。",
+  "author": "antigravity-quota-rings contributors"
+}

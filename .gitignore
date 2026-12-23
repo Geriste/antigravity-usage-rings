@@ -1,0 +1,6 @@
+runtime-status.json
+backups/
+user-settings.json
+*.bak
+.DS_Store
+Thumbs.db
