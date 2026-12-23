@@ -1,497 +1,417 @@
-# antigravity-quota-rings
+# Antigravity Dual Quota Rings
 
-**Antigravity 双额度实时显示插件 · Real-time dual quota rings for Google Antigravity**
+**English** | [简体中文](#zh-cn)
 
-在 Google Antigravity 聊天输入框底部工具栏原生显示当前模型所属额度池的**周剩余额度**与**五小时剩余额度**双圆环指示器。不修改安装目录，不上传任何账号凭据。
+<a id="english"></a>
+## English
 
-Real-time **Weekly** and **5-Hour** quota ring indicators for the selected model pool, rendered natively in Google Antigravity's composer toolbar. Zero install-directory modifications. Zero credential exfiltration.
+> **Real-time Weekly & 5-Hour quota ring indicators in Google Antigravity's composer toolbar — zero install-directory modifications.**
 
-`v1.0.0` · `Windows / PowerShell` · `Node.js 24+` · `Localhost-only CDP`
+Antigravity Dual Quota Rings is an unofficial community plugin for Google Antigravity. It displays two native-styled progress rings for the quota pool that serves the currently selected model: **Weekly** remaining quota and **5-Hour** remaining quota. Hover a ring to see remaining/used percentages, local reset time and a live countdown.
 
----
+> This project is not affiliated with or endorsed by Google. It depends on Antigravity's local Language Server RPC, a loopback CDP endpoint and Antigravity-specific DOM hooks; a future Antigravity update may require compatibility changes. The plugin only reads and displays quota data and cannot grant or reset quota.
 
-## 效果预览 / Preview
+### Highlights
 
-> **效果截图占位（待补充）**：建议在此放置一张 Antigravity 聊天输入框底部工具栏的截图，展示模型选择按钮右侧的「周额度」「五小时」双圆环，以及悬停时的 Tooltip。
+- **Two real quota indicators** — Weekly and 5-Hour rings rendered inside `.agy-composer-footer`, alongside the model selector. Labels collapse automatically at narrow footer widths.
+- **Same data source as native View Usage** — the sidecar calls the local `RetrieveUserQuotaSummary` Language Server RPC using the Antigravity process environment, rather than estimating usage from tokens or scraping the usage panel.
+- **Dynamic model-pool mapping** — parses quota groups and their model lists, strips effort suffixes from the selected model label, and maps the active model to its pool (for example Gemini versus Claude/GPT groups).
+- **Native-style SVG rings** — reuses the right-side context ring's geometry (`viewBox="0 0 16 16"`, `r=6`, `stroke-width="2"`, rounded caps, rotated −90°) and animates `stroke-dashoffset` from the remaining fraction.
+- **Threshold colors** — healthy rings use a Gemini blue/violet gradient, moderate remaining quota turns amber, low remaining quota turns red, and disabled/unavailable buckets use a muted native-like state.
+- **Informative hover tooltip** — remaining and used percentages, local-time reset label, day/hour/minute countdown, weekly-exhausted explanation for a disabled 5-hour bucket, and a stale-data warning.
+- **Efficient refresh** — foreground/background polling, request coalescing, in-flight deduplication, local-only stale-cache fallback, focus/visibility/online/route refresh, click-to-refresh, completion-triggered refresh and reset-time detection.
+- **Zero install-directory edits and clean teardown** — injected DOM, styles, timers, observers and event listeners are removed when the sidecar shuts down or the client unmounts.
+
+### Preview
+
+> Screenshot placeholder: add a real capture at `docs/assets/quota-rings.png` showing the composer toolbar with the Weekly and 5-Hour rings and an open tooltip.
 >
-> **Screenshot placeholder (to be added)**: a screenshot of the Antigravity composer footer showing the two rings ("周额度" / "五小时") next to the model selector, together with the hover tooltip.
+> 截图占位：请将显示双圆环与悬停提示的真实截图保存为 `docs/assets/quota-rings.png`。
 
----
+<!-- Suggested embed after adding the asset:
+![Weekly and 5-Hour quota rings in the composer toolbar](docs/assets/quota-rings.png)
+-->
 
-## 简体中文
-
-### 功能亮点
-
-- **双额度同屏**：在聊天输入框底部工具栏同时显示**周剩余额度**与**五小时剩余额度**两个圆环，位置在模型选择按钮右侧、「无限制」权限按钮左侧。
-- **真实数据同源**：直接调用 Antigravity 本地 Language Server 的 `RetrieveUserQuotaSummary`，与原生 **View Usage** 使用同一份数据，而非估算值。
-- **动态额度池映射**：解析 `response.groups[]` 中的模型列表，根据底部工具栏当前模型按钮文本自动匹配所属额度池（如 `Gemini Models`、`Claude and GPT models`），并自动忽略 `低 / 中 / 高 / 极高`、`Low / Medium / High / XHigh` 等推理强度后缀。
-- **分级色彩预警**：按剩余比例自动切换 Gemini 蓝紫渐变、琥珀黄、红色三档配色；周额度耗尽时五小时圆环进入原生低透明度禁用态。
-- **原生交互与自动刷新**：像素级复用右侧原生上下文圆环的 SVG 规格；悬停查看剩余比例、已用比例、本机时区重置时间与实时倒计时；点击圆环可立即刷新；回复完成、到达重置时间、窗口重新聚焦或恢复联网时自动刷新。
-- **零侵入、可恢复、可清理**：通过 Node 24 Sidecar 与本机回环 CDP 注入，不触碰 Antigravity 安装目录；窗口重载后自动恢复；插件禁用或卸载时彻底移除注入的 DOM、样式与监听器。
-- **零第三方依赖**：仅使用 Node.js 24 内置模块与 WebSocket/fetch，无需 `npm install`。
-
-### 架构与工作原理
+### How it works
 
 ```mermaid
 flowchart LR
-  subgraph HUB["Antigravity Hub 渲染进程"]
-    UI["聊天输入框底部工具栏<br/>.agy-composer-footer"]
-  end
-  subgraph SIDE["Node 24 Sidecar · main.mjs"]
-    POLL["CDP 目标发现与会话管理"]
-    FETCH["QuotaFetcher<br/>2 秒合并 · 并发去重 · 缓存回退"]
-  end
-  subgraph LS["Antigravity Language Server"]
-    RPC["RetrieveUserQuotaSummary"]
-  end
-  subgraph CLIENT["client-bundle.js（注入到渲染进程）"]
-    RING["周额度 / 五小时 双圆环 + Tooltip"]
-  end
-  POLL -- "GET /json · 127.0.0.1:9229" --> HUB
-  POLL -- "WebSocket CDP 注入" --> CLIENT
-  CLIENT -- "Runtime.addBinding<br/>__aqrRequestQuota" --> POLL
-  POLL --> FETCH
-  FETCH -- "POST 本地 RPC<br/>x-codeium-csrf-token" --> RPC
-  FETCH -- "__aqrApplyQuota(payload)" --> RING
+    A[Antigravity Hub DOM] <-- DOM and events --> B[client-bundle.js]
+    B -- __aqrRequestQuota --> C[Node 24 sidecar main.mjs]
+    C --> D[QuotaFetcher]
+    D -- POST local LS RPC --> E[RetrieveUserQuotaSummary]
+    E --> F[parseQuotaSummary in quota-core.mjs]
+    F --> G[Runtime.evaluate __aqrApplyQuota]
+    G --> B
+    C --> H[Page.addScriptToEvaluateOnNewDocument]
+    H --> B
+    C --> I[runtime-status.json]
 ```
 
-1. **Sidecar 启动**：Antigravity 插件宿主根据 `sidecars/quota_injector/sidecar.json` 拉起 `node main.mjs`，重启策略为 `always`。
-2. **目标发现**：Sidecar 读取 `config.json`，定时请求 `http://127.0.0.1:9229/json`，只连接本机页面目标（`localhost`、`127.0.0.1`、`antigravity:`），跳过 DevTools、浏览器扩展、`about:` 与 `data:` 页面。
-3. **注入与重载恢复**：对每个目标建立 WebSocket CDP 会话，启用 `Page` 与 `Runtime`，通过 `Runtime.addBinding` 注册 `__aqrRequestQuota`，再用 `Page.addScriptToEvaluateOnNewDocument` 与 `Runtime.evaluate` 注入 `client-bundle.js`。页面重载后脚本自动重新执行。
-4. **只读数据通道**：前端通过 `__aqrRequestQuota` 向 Sidecar 发出请求，Sidecar 在自身进程中读取环境变量并调用本地 Language Server RPC，再经 `Runtime.evaluate` 调用 `window.__aqrApplyQuota(payload)` 把解析后的额度数据推回前端。前端全程接触不到账号凭证。
-5. **防抖、去重与回退**：`QuotaFetcher` 内置 2 秒合并窗口、并发请求去重、8 秒请求超时；请求失败时回退到上一次成功缓存并标记 `stale: true`。
-6. **优雅退出**：进程收到 `SIGINT` / `SIGTERM` 时移除新文档注入脚本，并调用 `window.__aqrUnmount()` 清理圆环节点、Tooltip、样式表、定时器、Observer 与事件监听器。
+#### 1. Zero-intrusion mounting
 
-### 数据来源与字段映射
+- `sidecars/quota_injector/sidecar.json` starts `main.mjs` with Node.js 24. Only Node built-ins are used; there are no npm dependencies.
+- The sidecar polls `http://127.0.0.1:<cdpPort>/json` (default port `9229`). `isAntigravityHubTarget()` accepts only `page` targets from `localhost`, `127.0.0.1` or `antigravity:`, excluding DevTools, extensions, `about:` and `data:` pages. The configured CDP host is forced to `127.0.0.1`.
+- Each target gets a CDP WebSocket session. The sidecar registers the config plus bundle through `Page.addScriptToEvaluateOnNewDocument` and runs it with `Runtime.evaluate`, so reloads recover automatically.
+- `Runtime.addBinding("__aqrRequestQuota")` provides the read-only front-end request channel. The client calls it with `{ force: true | false }`; it never receives credentials or the Language Server address.
+- On `SIGINT`/`SIGTERM`, each session removes its preload script and calls `window.__aqrUnmount()`. The client clears timers/observers, removes its listeners, tooltip, style element and all `[data-aqr-root]` nodes, then deletes its globals.
 
-数据源为 Antigravity 进程环境中的本地 RPC：
+#### 2. Real quota data path
+
+The sidecar inherits `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` from the Antigravity process environment and sends:
+
+```http
+POST http://${ANTIGRAVITY_LS_ADDRESS}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary
+Content-Type: application/json
+x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}   # only when available
+
+{}
+```
+
+The raw response is normalized in memory by `parseQuotaSummary()`; neither the raw response nor any credential is written to disk or exposed to the page. Only the normalized pool data is pushed to the client through `window.__aqrApplyQuota(payload)`.
+
+| RPC field | Normalized use | UI effect |
+| --- | --- | --- |
+| `response.groups[].displayName`, `description` | Pool identity and model names | Selects the pool for the current model button |
+| `buckets[].window === "weekly"` | `group.weekly` | Weekly ring and tooltip |
+| `buckets[].window === "5h"` | `group.fiveHour` | 5-Hour ring and tooltip |
+| `buckets[].remainingFraction` | Clamped to `[0, 1]` or `null` | `stroke-dashoffset = C × (1 − fraction)` |
+| `buckets[].disabled` | Boolean | Muted disabled ring; explains weekly exhaustion |
+| `buckets[].resetTime` | Trimmed ISO string or `null` | Local reset time and countdown |
+| `fetchedAt`, `stale` | Normalized metadata | Tooltip stale-data note when fallback is active |
+
+`QuotaFetcher` coalesces non-forced requests for 2 seconds after a successful fetch, deduplicates concurrent calls with an in-flight promise, times out an RPC attempt after 8 seconds, and on HTTP/network failure returns the last good snapshot with `stale: true` and the error string. If no good snapshot exists it returns an empty stale snapshot. The cache lives only in sidecar memory.
+
+#### 3. Pool matching and ring math
+
+- `extractGroupModels()` reads the comma-separated model list after the colon in each group description.
+- `normalizeModelLabel()` strips trailing effort suffixes such as `Low`, `Medium`, `High`, `XHigh`, `Minimal`, `Max` or `低/中/高/极高`.
+- `matchQuotaGroup()` first looks for exact/substring model-name matches, then matches significant tokens against the group display name/description, and finally falls back to the first group. A single available group is used directly. If Antigravity renames models or changes group descriptions, the fallback can select the wrong pool until the matching rules are updated.
+- The ring is an SVG with `viewBox="0 0 16 16"`, a `14×14px` class-driven box, two circles at `(8, 8)` with `r="6"` and `stroke-width="2"`, round line caps, and a `−90°` rotation. The track uses `currentColor` at 25% opacity. The progress circle's circumference is `2π × 6 ≈ 37.6991`; `stroke-dashoffset` is animated over 280 ms and stroke color over 240 ms.
+
+| Remaining fraction | Progress stroke |
+| --- | --- |
+| `> 0.50` | Gemini gradient `#4285F4 → #7B61FF → #C084FC` |
+| `0.20 < fraction ≤ 0.50` | Amber `#F59E0B` |
+| `0 < fraction ≤ 0.20` | Red `#EA4335` |
+| `0` | No visible progress arc (`stroke-dashoffset` equals the full circumference) |
+| `null`, `disabled`, or unavailable | `currentColor`; disabled item at reduced opacity |
+
+The two indicators are appended to the footer's first (left) child group and re-mounted if Antigravity recreates the composer footer. A tooltip is positioned above the hovered indicator, clamped to the viewport, and flips below if there is not enough room. Tooltip and visible labels are currently Simplified Chinese (`周额度`, `五小时`, etc.).
+
+#### 4. Refresh and lifecycle
+
+- Default `config.json`: `cdpPort: 9229`, `targetPollIntervalMs: 2500`, `pollIntervalMs: 60000` while the document is visible, `backgroundPollIntervalMs: 180000` while hidden. `main.mjs` enforces minimums of 1000 ms, 15000 ms and 30000 ms respectively for the three intervals.
+- The client requests quota on mount, window focus, visibility changes, browser `online`, `popstate` (after a 300 ms delay), and when either indicator is clicked. Clicking sends `force: true` and bypasses the 2-second coalescing window.
+- When a generation finishes (the composer's stop/停止/取消 button disappears), the client requests fresh quota after 1.5 seconds.
+- A 15-second client timer refreshes an open tooltip countdown and, once a bucket's `resetTime + 2s` has passed, sends one forced refresh for that bucket/reset pair.
+- Footer mutations refresh the active model label and generation state. A lightweight body observer remounts the indicators if the footer is rebuilt during view changes.
+- The sidecar writes operational status to `runtime-status.json` in the plugin directory. It contains state, CDP endpoint, attached target count, last quota timestamp and error text as applicable; it is a local runtime artifact and is ignored by Git.
+
+### Requirements
+
+- Windows Antigravity setup with Node.js **24** available as `node` on `PATH`.
+- Antigravity launched with loopback CDP enabled, normally `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`.
+- Plugin installed under `%USERPROFILE%\.gemini\config\plugins\antigravity-quota-rings`.
+- PowerShell for the optional `scripts/manage.ps1` helper. No build step or third-party packages are needed at runtime.
+
+### Installation
+
+1. Copy this repository's contents into the Antigravity user plugin directory:
+
+   ```powershell
+   $dest = Join-Path $env:USERPROFILE '.gemini\config\plugins\antigravity-quota-rings'
+   New-Item -ItemType Directory -Force -Path $dest | Out-Null
+   Copy-Item -Path .\* -Destination $dest -Recurse -Force
+   ```
+
+2. Make sure Antigravity starts with `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1` (or your chosen port, matching `config.json`). Add the arguments to the Antigravity desktop/Start Menu shortcut, or install the companion [`antigravity-effort-slider`](https://github.com/Geriste/antigravity-effort-slider), whose `install` / `repair-shortcuts` actions manage them.
+3. Restart Antigravity and enable **Antigravity Dual Quota Rings** in the Plugins UI. The sidecar should report `running` in `runtime-status.json`; the two indicators appear in the composer toolbar. Hover either ring for details; click to force a refresh.
+
+There is no separate installer action in this plugin's `manage.ps1`; the steps above are the complete installation.
+
+### Managing the plugin
+
+`scripts/manage.ps1` supports three actions:
+
+```powershell
+# Show plugin path, configured CDP endpoint and runtime-status.json (if present)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage.ps1 -Action status
+
+# Change only this plugin's config.json port (1-65535)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage.ps1 -Action set-port -Port 9333
+
+# Best-effort live DOM unmount; does not delete the plugin directory
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage.ps1 -Action uninstall
+```
+
+Important behavior:
+
+- `set-port` edits only this plugin's `config.json`. It does not update shortcuts or the companion effort-slider config. To use a new shared port, also run `antigravity-effort-slider`'s `set-port` (which updates its config and shortcuts) or update the Antigravity launch arguments yourself, then restart Antigravity and both plugins.
+- `uninstall` connects to CDP targets whose URL matches `http://127.0.0.1:<port>/...` and calls `window.__aqrUnmount()`, then prints how to finish removal. It is best-effort and does not remove files or stop the sidecar by itself.
+
+### Uninstall
+
+1. Disable or remove **Antigravity Dual Quota Rings** in Antigravity's Plugins/Customizations UI. This lets the sidecar receive shutdown and cleanly unmount all attached targets.
+2. Optionally run `manage.ps1 -Action uninstall` for an additional best-effort live unmount.
+3. Delete `%USERPROFILE%\.gemini\config\plugins\antigravity-quota-rings`.
+4. This plugin never edits shortcuts. If the CDP flags were added only for it, remove `--remote-debugging-port=...` and `--remote-debugging-address=...` from the shortcut or restore your shortcut backup. If the companion effort-slider installed them, its `uninstall` action can restore the shortcut and remove its own directory; keep the quota directory if you want this plugin to remain.
+
+### FAQ and troubleshooting
+
+**No rings appear.** Confirm the plugin is enabled, `node` resolves to Node.js 24 for Antigravity's environment, and Antigravity is actually listening on the configured loopback port. Check `runtime-status.json`; `waiting_cdp` means `/json` was unreachable, while `running` with zero attached targets usually means the Hub URL did not match. Antigravity DOM changes can also move `.agy-composer-footer`.
+
+**The rings are gray or show no progress.** A disabled 5-hour bucket is expected when weekly quota is exhausted; hover it for the explanation. Missing normalized data also renders a muted ring. If the tooltip says data may be stale, the last RPC attempt failed and the sidecar is serving its in-memory last good snapshot.
+
+**The tooltip reports a different pool than expected.** Matching is heuristic and depends on the model label on the footer button plus the `description` model list returned by the RPC. Update `quota-core.mjs` and the mirrored helpers in `client-bundle.js` if Antigravity changes naming. Until then, the first group is the fallback.
+
+**Antigravity updated and something broke.** The plugin does not modify Antigravity's install directory, so application updates will not overwrite plugin files, but they can change `.agy-composer-footer`, model button text, RPC names or response fields. Shortcut flags may also be dropped by other tools; restore them with the companion plugin's `repair-shortcuts` or manually. The display is strictly read-only and cannot restore lost quota.
+
+### Security and privacy
+
+- **Local data path.** CDP is contacted only on loopback. The quota RPC uses the Language Server address supplied to the sidecar by Antigravity in `ANTIGRAVITY_LS_ADDRESS`; there is no telemetry, analytics, external update service or third-party network request.
+- **Credential handling.** `ANTIGRAVITY_CSRF_TOKEN` is read from the inherited process environment and, when present, sent only as the `x-codeium-csrf-token` header to the local RPC. It is never written to `runtime-status.json`, sent to the renderer, logged by the plugin, or persisted. The front-end receives normalized quota groups, remaining fractions, disabled flags and reset timestamps only.
+- **Local status file.** `runtime-status.json` contains operational metadata such as state, endpoint, attached target count, last quota time and error text. `backups/`, `user-settings.json`, `runtime-status.json` and `*.bak` are ignored by Git and must not be published.
+- **CDP is privileged.** A loopback debugging port lets local processes control Antigravity's renderer. Do not bind it to a LAN interface or run untrusted local software with access to it. The sidecar itself only attaches to Antigravity Hub page targets and injects this display plugin.
+- **Private host dependencies.** The plugin depends on internal RPC names/fields, Antigravity CSS classes/test IDs and React-style DOM behavior. These are not stable public contracts and may change without notice.
+- **Read-only display.** The plugin never edits quota, sends prompts, reads conversation content or writes to Antigravity's install directory. The front end persists no data; runtime files are written by the sidecar beside the plugin.
+
+### Repository layout
 
 ```text
-POST http://${ANTIGRAVITY_LS_ADDRESS}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary
-Header: x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}
-Body: {}
+antigravity-quota-rings/
+├── plugin.json                         # Antigravity plugin manifest
+├── config.json                         # CDP port and polling intervals
+├── LICENSE                             # MIT license
+├── README.md
+├── scripts/
+│   └── manage.ps1                      # status / set-port / best-effort uninstall helper
+├── sidecars/
+│   └── quota_injector/
+│       ├── sidecar.json                # Node sidecar launch descriptor
+│       ├── main.mjs                    # CDP sessions, RPC fetcher, stale cache, teardown
+│       ├── quota-core.mjs              # Pure parsing, pool matching, ring math, time formatting
+│       └── client-bundle.js            # DOM mounting, SVG rings, tooltip and refresh triggers
+├── skills/
+│   └── quota-rings/
+│       └── SKILL.md                    # Antigravity built-in management skill
+└── tests/
+    └── quota-core.test.mjs             # Node 24 native unit tests
 ```
 
-| 响应字段 | 用途 |
-| --- | --- |
-| `response.groups[].displayName` / `description` | 额度池名称与说明；从 `description` 的冒号后解析逗号分隔的模型列表，用于匹配当前选中的模型 |
-| `groups[].buckets[window="weekly"].remainingFraction` | 周剩余额度比例（`0`～`1`），驱动「周额度」圆环 |
-| `groups[].buckets[window="5h"].remainingFraction` | 五小时剩余额度比例（`0`～`1`），驱动「五小时」圆环 |
-| `buckets[].resetTime` | UTC ISO 时间；按本机时区显示为「今天 HH:mm」「明天 HH:mm」或「M月D日 HH:mm」，并实时计算倒计时 |
-| `buckets[].disabled` | 当周额度耗尽导致五小时额度暂不适用时为 `true`，圆环进入低透明度禁用态，Tooltip 提示「周额度已用尽，五小时额度暂不适用」 |
+Run the pure-logic tests with Node.js 24:
 
-模型池匹配优先级：`description` 中的模型名精确/包含匹配 → `displayName` 与 `description` 的关键词匹配 → 第一个额度池；接口只返回一个额度池时直接使用该池。
+```powershell
+node --test .\tests\quota-core.test.mjs
+```
 
-### 圆环渲染规格
+The suite covers remaining-fraction normalization, dash-offset math, Chinese/English effort-suffix stripping, response parsing, dynamic Gemini/Claude pool mapping, model-list extraction, countdown formatting and local reset-time formatting.
 
-- 挂载点为 `.agy-composer-footer` 左侧容器末尾，位于模型选择按钮右侧、「无限制」按钮左侧。
-- SVG 复用原生上下文圆环规格：`viewBox="0 0 16 16"`、`14 × 14 px`、`r=6`、`stroke-width=2`、`stroke-linecap="round"`、整体 `-90°` 旋转；轨道为 `currentColor` 且 `opacity: 0.25`。
-- 周长 `C = 2πr ≈ 37.699`；剩余比例为 `r` 时，`stroke-dashoffset = C × (1 − r)`。`r = 1` 为满环，`r = 0` 时进度弧完全收起。
-- 进度弧带 `280 ms` 过渡动画；圆环容器宽度不足时自动收窄间距，极窄时仅保留圆环隐藏文字标签。
+### License
 
-| 剩余比例 | 颜色 | 含义 |
+MIT — see [LICENSE](LICENSE).
+
+---
+
+<a id="zh-cn"></a>
+## 简体中文
+
+> **在 Google Antigravity 聊天输入框底部工具栏中实时显示周额度与五小时额度的双圆环指示器——零修改安装目录。**
+
+Antigravity Dual Quota Rings 是面向 Google Antigravity 的非官方社区插件。它针对当前所选模型所属的额度池显示两枚原生风格进度圆环：**周剩余额度**与**五小时剩余额度**。悬停圆环可查看剩余/已用百分比、本机时区重置时间与实时倒计时。
+
+> 本项目与 Google 无关联，也未获其认可。它依赖 Antigravity 本地 Language Server RPC、本机回环 CDP 以及特定 DOM 钩子，后续 Antigravity 更新可能需要适配。插件只读取并展示额度，无法赠送、修改或重置额度。
+
+### 功能亮点
+
+- **双真实额度指示**：在 `.agy-composer-footer` 内、模型选择按钮旁显示「周额度」「五小时」两枚圆环；底部空间较窄时自动收起文字标签。
+- **与原生 View Usage 同源**：Sidecar 使用 Antigravity 进程环境调用本地 `RetrieveUserQuotaSummary` RPC，不靠估算 Token 或抓取用量页面。
+- **动态额度池映射**：解析返回的额度组及模型列表，剥离当前模型标签上的思考强度后缀，把模型匹配到对应额度池（如 Gemini 与 Claude/GPT 分组）。
+- **原生规格 SVG 圆环**：复用右侧原生上下文圆环的规格（`viewBox="0 0 16 16"`、`r=6`、`stroke-width="2"`、圆头线帽、逆时针旋转 90°），用剩余比例驱动 `stroke-dashoffset` 动画。
+- **按剩余比例变色**：健康时使用 Gemini 蓝紫渐变，中等余量转琥珀黄，低余量转红色；禁用或数据缺失时进入低透明度原生风格状态。
+- **信息完整的悬停 Tooltip**：显示剩余/已用百分比、本机时区重置时间、天/小时/分钟倒计时；五小时额度因周额度耗尽被禁用时给出明确说明；缓存回退时提示数据可能过期。
+- **高效刷新**：前台/后台轮询、2 秒合并、并发去重、仅内存的过期缓存回退，以及聚焦、可见性、联网、路由、点击、回复完成、重置时间到达等事件触发。
+- **零修改安装目录、可清理**：Sidecar 退出或客户端卸载时清除注入的 DOM、样式、定时器、观察器与事件监听。
+
+### 效果预览
+
+> 截图占位：请将输入框底部显示周额度/五小时双圆环并打开悬停提示的真实截图保存为 `docs/assets/quota-rings.png`。
+
+### 工作原理
+
+```mermaid
+flowchart LR
+    A[Antigravity Hub DOM] <-- DOM 与事件 --> B[client-bundle.js]
+    B -- __aqrRequestQuota --> C[Node 24 Sidecar main.mjs]
+    C --> D[QuotaFetcher]
+    D -- POST 本地 LS RPC --> E[RetrieveUserQuotaSummary]
+    E --> F[quota-core.mjs parseQuotaSummary]
+    F --> G[Runtime.evaluate __aqrApplyQuota]
+    G --> B
+    C --> H[Page.addScriptToEvaluateOnNewDocument]
+    H --> B
+    C --> I[runtime-status.json]
+```
+
+#### 1. 零侵入挂载
+
+- `sidecars/quota_injector/sidecar.json` 用 Node.js 24 启动 `main.mjs`，只使用内置模块，无 npm 依赖。
+- Sidecar 轮询 `http://127.0.0.1:<cdpPort>/json`（默认 `9229`）。`isAntigravityHubTarget()` 只接受 `localhost`、`127.0.0.1` 或 `antigravity:` 下的 `page` 目标，排除 DevTools、扩展、`about:`、`data:`；CDP 主机固定为 `127.0.0.1`。
+- 每个目标建立独立 CDP WebSocket 会话。通过 `Page.addScriptToEvaluateOnNewDocument` 注册配置与客户端 bundle，并用 `Runtime.evaluate` 立即执行，因此页面重载后自动恢复。
+- `Runtime.addBinding("__aqrRequestQuota")` 是前端唯一的请求通道，只接受 `{ force: true|false }`；前端不接触凭证或 Language Server 地址。
+- 收到 `SIGINT`/`SIGTERM` 时，各会话移除预加载脚本并调用 `window.__aqrUnmount()`。客户端清除定时器与观察器、移除监听器、Tooltip、样式和所有 `[data-aqr-root]` 节点，并删除自身全局变量。
+
+#### 2. 真实额度数据通路
+
+Sidecar 直接继承 Antigravity 进程环境中的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`，发送：
+
+```http
+POST http://${ANTIGRAVITY_LS_ADDRESS}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary
+Content-Type: application/json
+x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}   # 仅在存在时携带
+
+{}
+```
+
+原始响应只在 Sidecar 内存中由 `parseQuotaSummary()` 规范化；原始响应与任何凭证都不落盘、不发送给页面。前端通过 `window.__aqrApplyQuota(payload)` 只收到规范化后的额度池数据。
+
+| RPC 字段 | 规范化用途 | 界面效果 |
 | --- | --- | --- |
-| `> 50%` | Gemini 蓝紫渐变 `#4285F4 → #7B61FF → #C084FC` | 额度充足 |
-| `20% < r ≤ 50%` | 琥珀黄 `#F59E0B` | 额度中等，注意消耗 |
-| `0 < r ≤ 20%` | 红色 `#EA4335` | 额度偏低 |
-| `disabled: true` | `currentColor`，整体不透明度 `0.42` | 五小时额度暂不适用 |
-| 数据缺失或为 `null` | `currentColor`，整体不透明度 `0.45` | 当前周期额度数据暂不可用 |
+| `response.groups[].displayName`、`description` | 额度池标识与模型列表 | 匹配当前模型按钮所属额度池 |
+| `buckets[].window === "weekly"` | `group.weekly` | 周额度圆环与 Tooltip |
+| `buckets[].window === "5h"` | `group.fiveHour` | 五小时圆环与 Tooltip |
+| `buckets[].remainingFraction` | 限制在 `[0, 1]` 或 `null` | `stroke-dashoffset = C × (1 − 比例)` |
+| `buckets[].disabled` | 布尔值 | 低透明度禁用圆环并解释周额度耗尽 |
+| `buckets[].resetTime` | ISO 字符串或 `null` | 本机时区重置时间与倒计时 |
+| `fetchedAt`、`stale` | 元数据 | 回退时在 Tooltip 显示过期提醒 |
 
-### 刷新机制
+`QuotaFetcher` 在成功获取后对非强制请求合并 2 秒；并发请求复用同一个 in-flight Promise；单次 RPC 8 秒超时；HTTP/网络异常时返回上一次成功快照并标记 `stale: true` 与错误原因；若从未成功则返回空分组快照。缓存只存在于 Sidecar 内存。
 
-- 前台每 `60 s` 轮询一次；页面隐藏（后台）时降为每 `180 s` 一次。
-- 点击任一圆环立即强制刷新。
-- 检测到生成结束（停止按钮消失）后延迟 `1.5 s` 强制刷新。
-- 到达 `resetTime` 后自动强制刷新；窗口聚焦、页面恢复可见、网络恢复在线、路由变化时也会触发刷新。
-- Sidecar 每 `2.5 s` 扫描一次 CDP 目标，新出现的本机页面会自动挂载。
+#### 3. 额度池匹配与圆环计算
+
+- `extractGroupModels()` 解析各组描述中冒号后的逗号分隔模型名。
+- `normalizeModelLabel()` 去掉模型标签末尾的 `Low`、`Medium`、`High`、`XHigh`、`Minimal`、`Max` 或 `低/中/高/极高` 等档位后缀。
+- `matchQuotaGroup()` 先匹配模型名的精确/包含关系，再用模型标签关键词匹配分组名称/描述，最后回退到第一个分组；只有一个分组时直接使用。若 Antigravity 修改模型名或分组描述，回退可能暂时显示错误额度池，需要更新匹配规则。
+- 圆环为 SVG：`viewBox="0 0 16 16"`、`14×14px`、两枚圆心 `(8, 8)`、半径 `r=6`、线宽 `stroke-width=2`、圆头线帽并旋转 `−90°`。轨道使用 `currentColor` 的 25% 透明度。进度圆周长 `2π × 6 ≈ 37.6991`，`stroke-dashoffset` 过渡 280 ms，颜色过渡 240 ms。
+
+| 剩余比例 | 进度条颜色 |
+| --- | --- |
+| `> 0.50` | Gemini 渐变 `#4285F4 → #7B61FF → #C084FC` |
+| `0.20 < 比例 ≤ 0.50` | 琥珀黄 `#F59E0B` |
+| `0 < 比例 ≤ 0.20` | 红色 `#EA4335` |
+| `0` | 不显示进度弧（偏移等于整圈周长） |
+| `null`、`disabled` 或数据不可用 | `currentColor`，禁用/不可用项降低透明度 |
+
+两枚指示器追加在 footer 左侧第一个子容器的末尾；若 Antigravity 重建输入区 footer，会自动重新挂载。Tooltip 默认在悬停项上方并限制在视口内，上方空间不足时翻到下方。当前可见标签与 Tooltip 为简体中文（`周额度`、`五小时`等）。
+
+#### 4. 刷新与生命周期
+
+- 默认 `config.json`：`cdpPort: 9229`、`targetPollIntervalMs: 2500`、前台 `pollIntervalMs: 60000`、后台 `backgroundPollIntervalMs: 180000`。`main.mjs` 对三者分别强制最低 1000 / 15000 / 30000 ms。
+- 客户端在挂载、窗口聚焦、可见性变化、浏览器 `online`、`popstate`（延迟 300 ms）以及点击任一指示器时请求额度。点击发送 `force: true`，跳过 2 秒合并窗口。
+- 检测到生成完成（footer 中的停止/stop/取消按钮消失）后 1.5 秒请求一次新数据。
+- 每 15 秒刷新打开中的 Tooltip 倒计时；某额度的 `resetTime + 2s` 已过时，对该 `bucketId/resetTime` 只触发一次强制刷新。
+- footer 变化时刷新当前模型标签与生成状态；轻量 body 观察器在视图切换导致 footer 重建时补挂圆环。
+- Sidecar 将运行状态写入插件目录的 `runtime-status.json`，可能包含状态、CDP 地址、已附加目标数、最近额度时间与错误文本；它属于本机运行产物，已被 Git 忽略。
+
+### 环境要求
+
+- Windows 上的 Antigravity 环境，`PATH` 中的 `node` 为 Node.js **24**。
+- Antigravity 开启本机回环 CDP，通常为 `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`。
+- 插件位于 `%USERPROFILE%\.gemini\config\plugins\antigravity-quota-rings`。
+- 可选管理脚本 `scripts/manage.ps1` 需要 PowerShell；运行时无需构建，也无第三方依赖。
+
+### 安装与启用
+
+1. 将仓库内容复制到 Antigravity 用户插件目录：
+
+   ```powershell
+   $dest = Join-Path $env:USERPROFILE '.gemini\config\plugins\antigravity-quota-rings'
+   New-Item -ItemType Directory -Force -Path $dest | Out-Null
+   Copy-Item -Path .\* -Destination $dest -Recurse -Force
+   ```
+
+2. 确保 Antigravity 启动参数含 `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`（或自定义端口，并与 `config.json` 一致）。可将参数追加到桌面/开始菜单快捷方式；也可安装配套的 [`antigravity-effort-slider`](https://github.com/Geriste/antigravity-effort-slider)，用它的 `install` / `repair-shortcuts` 自动维护。
+3. 重启 Antigravity，在 Plugins 界面启用 **Antigravity Dual Quota Rings**。Sidecar 应在 `runtime-status.json` 中报告 `running`，输入框底部出现两枚指示器。悬停查看详情，点击强制刷新。
+
+本插件的 `manage.ps1` 没有单独的安装动作，以上步骤即完整安装流程。
+
+### 常用管理命令
+
+`scripts/manage.ps1` 只有三个动作：
+
+```powershell
+# 查看插件路径、配置的 CDP 地址与 runtime-status.json（若存在）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage.ps1 -Action status
+
+# 只修改本插件 config.json 的端口（1-65535）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage.ps1 -Action set-port -Port 9333
+
+# 尽力卸载当前页面中的 DOM；不会删除插件目录
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage.ps1 -Action uninstall
+```
+
+重要说明：
+
+- `set-port` 只修改本插件的 `config.json`，不会改快捷方式或 effort-slider 的配置。若共用新端口，还应运行 `antigravity-effort-slider` 的 `set-port`（它会同步配置与快捷方式），或手动修改 Antigravity 启动参数，然后重启 Antigravity 和两个插件。
+- `uninstall` 只对 URL 匹配 `http://127.0.0.1:<端口>/...` 的 CDP 页面调用 `window.__aqrUnmount()`，随后打印完成卸载的提示。它是尽力而为的在线清理，不会自行删除目录或停止 Sidecar。
+
+### 卸载
+
+1. 先在 Antigravity 的 Plugins/Customizations 界面禁用或移除 **Antigravity Dual Quota Rings**，让 Sidecar 收到退出信号并清理所有已附加页面。
+2. 可选：运行 `manage.ps1 -Action uninstall` 再做一次尽力而为的在线清理。
+3. 删除 `%USERPROFILE%\.gemini\config\plugins\antigravity-quota-rings`。
+4. 本插件从不修改快捷方式。如果 CDP 参数只为它添加，请从快捷方式移除 `--remote-debugging-port=...` 与 `--remote-debugging-address=...`，或还原自己的快捷方式备份。若参数由配套 effort-slider 安装，可运行后者的 `uninstall` 还原快捷方式并删除其目录；想保留本插件时不要删除本插件目录。
+
+### 常见问题
+
+**没有出现圆环。** 确认插件已启用、Antigravity 环境中 `node` 指向 Node.js 24，且确实监听配置的回环端口。查看 `runtime-status.json`：`waiting_cdp` 表示 `/json` 不可达；`running` 但附加目标为 0 通常是 Hub URL 未匹配；Antigravity 更新改变 `.agy-composer-footer` 也会导致找不到挂载点。
+
+**圆环灰色或不显示进度。** 周额度耗尽时五小时额度被标记 `disabled`，会显示低透明度禁用态，悬停可看到说明。数据缺失也使用低透明度样式。Tooltip 提示数据可能过期，说明最近一次 RPC 失败且 Sidecar 正在使用内存中的上次成功快照。
+
+**显示的额度池不对。** 匹配依赖 footer 模型按钮文字与 RPC 返回的 `description` 模型列表，属于启发式规则；若模型改名或分组描述变化，可能回退到第一个分组。需要同步调整 `quota-core.mjs` 与 `client-bundle.js` 中的镜像逻辑。
+
+**Antigravity 更新后失效。** 插件不修改应用安装目录，因此更新不会覆盖插件文件，但可能改变 `.agy-composer-footer`、模型按钮文字、RPC 名称或响应字段；代理工具也可能重写快捷方式导致调试参数丢失，可用配套插件的 `repair-shortcuts` 或手动补回。显示始终只读，无法恢复已消耗额度。
+
+### 安全与隐私
+
+- **本机数据通路**：CDP 仅访问回环地址。额度 RPC 使用 Antigravity 通过 `ANTIGRAVITY_LS_ADDRESS` 传给 Sidecar 的 Language Server 地址；无遥测、统计、外部更新服务或第三方网络请求。
+- **凭证处理**：`ANTIGRAVITY_CSRF_TOKEN` 从继承的进程环境读取，仅在存在时作为 `x-codeium-csrf-token` 发往本地 RPC；不写入 `runtime-status.json`，不发送给渲染器，不由插件记录日志，也不持久化。前端只收到规范化额度组、剩余比例、禁用标记和重置时间。
+- **本机状态文件**：`runtime-status.json` 只含运行元数据，如状态、端点、附加目标数、最近额度时间与错误文本。`backups/`、`user-settings.json`、`runtime-status.json`、`*.bak` 均被 Git 忽略，不应发布。
+- **CDP 权限较高**：能访问本机调试端口的进程可以控制 Antigravity 渲染器。不要绑定到局域网，也不要在同一桌面运行不可信的本机程序。Sidecar 只附加 Antigravity Hub 页面并注入本显示插件。
+- **依赖宿主私有实现**：内部 RPC 名称/字段、Antigravity CSS 类名/testid 与 React 风格 DOM 行为都不是稳定公开契约，可能随时变化。
+- **只读展示**：插件不修改额度、不发送提示词、不读取对话内容、不写入 Antigravity 安装目录；界面侧不持久化任何数据，运行文件由 Sidecar 写在插件目录旁。
 
 ### 目录结构
 
 ```text
 antigravity-quota-rings/
-├─ plugin.json                         # Antigravity 插件清单（名称、版本、描述）
-├─ config.json                         # CDP 端口与轮询频率配置
-├─ sidecars/
-│  └─ quota_injector/
-│     ├─ sidecar.json                  # Sidecar 启动描述（node main.mjs）
-│     ├─ main.mjs                      # CDP 会话管理、RPC 查询、防抖缓存、状态写入与卸载清理
-│     ├─ quota-core.mjs                # 纯逻辑：响应解析、模型池匹配、圆环数学、时间与倒计时格式化
-│     └─ client-bundle.js              # 前端：DOM 挂载、彩色圆环渲染、Tooltip、事件驱动刷新
-├─ scripts/
-│  └─ manage.ps1                       # 状态查看、端口修改、在线卸载清理
-├─ skills/
-│  └─ quota-rings/
-│     └─ SKILL.md                      # Antigravity 内置管理技能说明
-├─ tests/
-│  └─ quota-core.test.mjs              # Node 24 原生单元测试
-├─ .gitignore                          # 忽略 runtime-status.json、backups/、user-settings.json、*.bak 等本机产物
-└─ README.md
+├── plugin.json                         # Antigravity 插件清单
+├── config.json                         # CDP 端口与轮询间隔
+├── LICENSE                             # MIT 许可证
+├── README.md
+├── scripts/
+│   └── manage.ps1                      # status / set-port / 尽力在线清理
+├── sidecars/
+│   └── quota_injector/
+│       ├── sidecar.json                # Node Sidecar 启动描述
+│       ├── main.mjs                    # CDP 会话、RPC 获取、过期缓存、退出清理
+│       ├── quota-core.mjs              # 纯逻辑：解析、池匹配、圆环数学、时间格式化
+│       └── client-bundle.js            # DOM 挂载、SVG 圆环、Tooltip 与刷新触发
+├── skills/
+│   └── quota-rings/
+│       └── SKILL.md                    # Antigravity 内置管理技能
+└── tests/
+    └── quota-core.test.mjs             # Node 24 原生单元测试
 ```
 
-### 安装
-
-#### 前置条件
-
-1. **Node.js 24 或更高版本**，且 `node` 在 `PATH` 中可用（Sidecar 由 `sidecar.json` 以 `node main.mjs` 启动）。
-2. **Google Antigravity 桌面版**，支持 `%USERPROFILE%\.gemini\config\plugins\` 插件目录与 Sidecar。
-3. **Antigravity 以本机回环 CDP 端口启动**（默认 `9229`）：在桌面快捷方式的「目标」末尾追加参数，或直接以该参数启动：
-
-   ```text
-   Antigravity.exe --remote-debugging-port=9229
-   ```
-
-4. PowerShell 5.1+（仅管理脚本 `scripts/manage.ps1` 需要）。
-
-#### 安装步骤
-
-1. 克隆仓库到 Antigravity 插件目录（目录名必须为 `antigravity-quota-rings`）：
-
-   ```powershell
-   $plugins = Join-Path $env:USERPROFILE ".gemini\config\plugins"
-   New-Item -ItemType Directory -Force -Path $plugins | Out-Null
-   git clone https://github.com/Geriste/antigravity-quota-rings.git (Join-Path $plugins "antigravity-quota-rings")
-   ```
-
-   不使用 Git 时，下载仓库 ZIP，将解压后的目录重命名为 `antigravity-quota-rings` 并放入 `%USERPROFILE%\.gemini\config\plugins\`。
-
-2. 完全退出并重新启动 Antigravity，确认启动参数包含 `--remote-debugging-port=9229`。插件宿主会自动拉起 Sidecar。
-3. 打开任意聊天会话，底部工具栏模型选择按钮右侧应出现「周额度」「五小时」两个圆环；悬停即可查看详情。
-4. 可选：检查 Sidecar 状态与 CDP 端点。
-
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\antigravity-quota-rings\scripts\manage.ps1" -Action status
-   ```
-
-   状态文件 `runtime-status.json` 中 `state` 为 `running` 表示已连接 CDP；`waiting_cdp` 表示尚未发现调试端口。
-
-### 配置说明
-
-`config.json` 默认值：
-
-| 字段 | 默认值 | 允许范围 / 说明 |
-| --- | --- | --- |
-| `cdpHost` | `127.0.0.1` | Sidecar 固定仅连接本机回环地址 |
-| `cdpPort` | `9229` | `1`～`65535`，须与 Antigravity 启动参数一致 |
-| `pollIntervalMs` | `60000` | 前台轮询间隔，最小 `15000` ms |
-| `backgroundPollIntervalMs` | `180000` | 页面隐藏时的轮询间隔，最小 `30000` ms |
-| `targetPollIntervalMs` | `2500` | CDP 目标扫描间隔，最小 `1000` ms |
-
-修改端口可使用管理脚本（会写入 `config.json` 的 `cdpPort`）：
+使用 Node.js 24 运行纯逻辑测试：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\antigravity-quota-rings\scripts\manage.ps1" -Action set-port -Port 9230
+node --test .\tests\quota-core.test.mjs
 ```
 
-随后须以相同端口重新启动 Antigravity（`--remote-debugging-port=9230`）并重启插件。
+测试覆盖剩余比例规范化、`stroke-dashoffset` 计算、中英文思考强度后缀剥离、响应解析、Gemini/Claude 额度池动态匹配、模型列表提取、倒计时与本机时区重置时间格式化。
 
-### 管理脚本
+### 开源许可
 
-`scripts/manage.ps1` 提供三个动作：
-
-| 动作 | 作用 |
-| --- | --- |
-| `-Action status` | 输出插件路径、CDP 目标地址与 `runtime-status.json` 内容（若存在） |
-| `-Action set-port -Port <端口>` | 校验端口范围后更新 `config.json` |
-| `-Action uninstall` | 尝试通过 CDP 对所有 `http://127.0.0.1:<端口>/...` 页面调用 `window.__aqrUnmount()` 卸载在线界面；**不会删除插件文件** |
-
-### 卸载与还原
-
-1. **推荐方式**：在 Antigravity 插件管理页禁用或卸载本插件。插件宿主会向 Sidecar 发送终止信号，Sidecar 移除新文档注入脚本并执行 `window.__aqrUnmount()`，圆环、Tooltip、样式、定时器与监听器全部清除。
-2. **手动清理**：先尽力卸载在线界面，再删除插件目录并重启 Antigravity：
-
-   ```powershell
-   $root = "$env:USERPROFILE\.gemini\config\plugins\antigravity-quota-rings"
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\manage.ps1" -Action uninstall
-   Remove-Item -Recurse -Force $root
-   ```
-
-   管理脚本的在线卸载为尽力而为；若 Sidecar 被强制终止而未能清理，重启 Antigravity 即可彻底清除注入脚本与界面。
-3. **还原启动参数**：卸载后如不再需要本机调试，从 Antigravity 快捷方式中移除 `--remote-debugging-port=9229`。
-
-### 运行测试
-
-使用 Node.js 24 原生测试运行器，无需安装任何依赖：
-
-```powershell
-node --test tests/quota-core.test.mjs
-```
-
-测试覆盖圆环 `stroke-dashoffset` 映射、中英文推理强度后缀归一化、额度池动态匹配、模型列表解析、本地重置时间与倒计时格式化。
-
-### 常见问题（FAQ）
-
-**Q1：安装后底部工具栏没有圆环？**
-依次确认：目录名与路径是否为 `%USERPROFILE%\.gemini\config\plugins\antigravity-quota-rings\`；`node --version` 是否为 v24+；Antigravity 是否带 `--remote-debugging-port=9229` 启动且端口可访问（`Invoke-RestMethod http://127.0.0.1:9229/json`）；`runtime-status.json` 的 `state` 是否为 `running`。修改配置或安装后需重启 Antigravity。
-
-**Q2：Tooltip 提示「数据可能已过期」？**
-说明最近一次 RPC 请求失败，当前展示的是上一次成功缓存（`stale: true`）。Sidecar 依赖插件宿主注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN` 环境变量；请确认插件由 Antigravity 正常拉起、Antigravity 主进程仍在运行。恢复连接、重新聚焦窗口或点击圆环后会自动刷新。
-
-**Q3：为什么「五小时」圆环变暗、不显示彩色进度？**
-当周额度已耗尽时，接口会把五小时额度标记为 `disabled: true`。插件按原生风格显示低透明度禁用态，悬停可看到「周额度已用尽，五小时额度暂不适用」以及周额度的重置时间与倒计时。
-
-**Q4：切换模型后圆环会跟着切换吗？**
-会。前端监听底部工具栏模型按钮文本变化，归一化推理强度后缀后与各额度池的模型列表匹配，并立即重新渲染对应池的额度。若接口返回的模型名或分组描述变化导致匹配不到，可更新 `quota-core.mjs` 与 `client-bundle.js` 中的匹配逻辑。
-
-**Q5：9229 端口已被占用或想换端口？**
-用 `manage.ps1 -Action set-port -Port <新端口>` 修改 `config.json`，并以 `--remote-debugging-port=<新端口>` 重新启动 Antigravity。
-
-**Q6：插件是否会把额度或账号信息发到外部？**
-不会。源码中没有任何外部网络请求、遥测或更新检查；Sidecar 只访问本机回环 CDP 与 Antigravity 本地 Language Server RPC，前端只接收解析后的额度数值与时间字段。
-
-**Q7：界面文字为什么是中文？**
-`v1.0.0` 的圆环标签（「周额度」「五小时」）与 Tooltip 文案为简体中文；额度解析、颜色阈值与刷新逻辑与语言无关。
-
-### 安全说明
-
-- **仅本机回环通信**：Sidecar 固定连接 `127.0.0.1` 上的 CDP 端口，不监听任何端口，不向局域网或公网发起连接。
-- **凭据不离开 Sidecar 进程**：`ANTIGRAVITY_CSRF_TOKEN` 仅在内存中作为请求头发往本机 Language Server RPC，不写入磁盘、不写入 `runtime-status.json`、不注入前端、不写入日志。
-- **前端只读且最小权限**：注入脚本仅获得 `__aqrRequestQuota` 只读数据通道与 `__aqrApplyQuota` 推送入口，只渲染数值、百分比与本地化时间，不读取 Cookie、LocalStorage 或账号信息。
-- **不修改 Antigravity 安装目录**：所有改动仅存在于运行中的渲染进程 DOM 与插件自身目录，应用升级不会覆盖原程序文件。
-- **本机调试端口风险提示**：`--remote-debugging-port` 会暴露对渲染进程的调试控制能力。请保持端口仅绑定回环地址，不要通过端口转发、代理或防火墙规则将其暴露到局域网或公网，也不要在多人共用的账号会话中长期开启。不再使用本插件时建议移除该启动参数。
-- **运行产物**：`runtime-status.json` 仅包含 Sidecar 状态、CDP 端点、已连接目标数量、最近一次成功取数时间与错误摘要，不含额度值或账号标识；该文件与 `backups/`、`user-settings.json`、`*.bak` 均已被 `.gitignore` 排除，不会进入版本库。
-- **可审计**：全部逻辑位于本仓库少数几个纯文本文件中，无压缩混淆、无第三方依赖、无安装脚本自动执行。
-
-### 兼容性与版本说明
-
-- 当前版本 `v1.0.0` 面向 Windows 桌面版 Antigravity；依赖其 `.agy-composer-footer` DOM 结构、`.agy-composer-footer` 内模型按钮文案、本机 CDP `/json` 端点以及 `RetrieveUserQuotaSummary` 响应字段。
-- Antigravity 升级不会破坏本插件文件；若升级后桌面快捷方式丢失 `--remote-debugging-port=9229`，重新补回参数即可。
-- 若未来版本调整 DOM 类名或 RPC 字段名，只需更新 `client-bundle.js` 或 `quota-core.mjs`。
-
----
-
-## English
-
-### Highlights
-
-- **Two quotas at a glance**: Weekly and 5-Hour remaining quotas rendered as two rings in the composer footer, right after the model selector and before the "Unlimited" permission button.
-- **Real data, same source as native View Usage**: calls Antigravity's local Language Server RPC `RetrieveUserQuotaSummary` directly. No estimates, no scraping of the usage page.
-- **Dynamic quota-pool mapping**: parses the model list from `response.groups[]` and matches it against the currently selected model button, automatically stripping reasoning-effort suffixes such as `Low / Medium / High / XHigh` and `低 / 中 / 高 / 极高`.
-- **Tiered color warnings**: Gemini blue-violet gradient when healthy, amber when moderate, red when low; when the weekly quota is exhausted, the 5-Hour ring enters a native low-opacity disabled state.
-- **Native look and smart refresh**: mirrors the SVG geometry of the native context ring next to it. Hover for remaining/used percentages, local reset time, and a live countdown; click a ring to refresh immediately; auto-refreshes after a reply completes, when a reset time passes, on focus, visibility change, or reconnect.
-- **Zero-intrusion, recoverable, cleanly removable**: a Node 24 sidecar injects through localhost-only CDP without touching the Antigravity installation directory. Reloads re-inject automatically; disabling or uninstalling removes injected DOM, styles, and listeners.
-- **Zero third-party dependencies**: only Node.js 24 built-ins, `fetch`, and `WebSocket`. No `npm install` required.
-
-### Architecture and How It Works
-
-```mermaid
-flowchart LR
-  subgraph HUB["Antigravity Hub renderer"]
-    UI["Composer footer<br/>.agy-composer-footer"]
-  end
-  subgraph SIDE["Node 24 Sidecar · main.mjs"]
-    POLL["CDP target discovery and sessions"]
-    FETCH["QuotaFetcher<br/>2s coalesce · in-flight dedupe · cache fallback"]
-  end
-  subgraph LS["Antigravity Language Server"]
-    RPC["RetrieveUserQuotaSummary"]
-  end
-  subgraph CLIENT["client-bundle.js (injected into renderer)"]
-    RING["Weekly / 5-Hour rings + tooltip"]
-  end
-  POLL -- "GET /json · 127.0.0.1:9229" --> HUB
-  POLL -- "WebSocket CDP injection" --> CLIENT
-  CLIENT -- "Runtime.addBinding<br/>__aqrRequestQuota" --> POLL
-  POLL --> FETCH
-  FETCH -- "POST local RPC<br/>x-codeium-csrf-token" --> RPC
-  FETCH -- "__aqrApplyQuota(payload)" --> RING
-```
-
-1. **Sidecar launch**: the Antigravity plugin host starts `node main.mjs` from `sidecars/quota_injector/sidecar.json` with restart policy `always`.
-2. **Target discovery**: the sidecar reads `config.json` and polls `http://127.0.0.1:9229/json`. It attaches only to local page targets (`localhost`, `127.0.0.1`, `antigravity:`) and skips DevTools, browser extensions, `about:`, and `data:` pages.
-3. **Injection and reload recovery**: for each target it opens a WebSocket CDP session, enables `Page` and `Runtime`, registers the `__aqrRequestQuota` binding via `Runtime.addBinding`, then injects `client-bundle.js` with both `Page.addScriptToEvaluateOnNewDocument` and `Runtime.evaluate`. The script re-runs automatically after a reload.
-4. **Read-only data path**: the frontend requests data through `__aqrRequestQuota`. The sidecar reads its own process environment, calls the local Language Server RPC, then pushes the parsed payload back through `Runtime.evaluate` as `window.__aqrApplyQuota(payload)`. The frontend never sees account credentials.
-5. **Coalescing, deduplication, and fallback**: `QuotaFetcher` has a 2-second coalescing window, in-flight request deduplication, and an 8-second request timeout. On failure it serves the last successful result marked `stale: true`.
-6. **Graceful shutdown**: on `SIGINT` / `SIGTERM` the sidecar removes the new-document script and calls `window.__aqrUnmount()`, which clears ring nodes, tooltip, stylesheet, timers, observers, and event listeners.
-
-### Data Source and Field Mapping
-
-The data source is the local RPC reachable through Antigravity's process environment:
-
-```text
-POST http://${ANTIGRAVITY_LS_ADDRESS}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary
-Header: x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}
-Body: {}
-```
-
-| Response field | Purpose |
-| --- | --- |
-| `response.groups[].displayName` / `description` | Pool name and description; the comma-separated model list after the colon in `description` is used to match the selected model |
-| `groups[].buckets[window="weekly"].remainingFraction` | Weekly remaining fraction (`0`–`1`), drives the Weekly ring |
-| `groups[].buckets[window="5h"].remainingFraction` | 5-Hour remaining fraction (`0`–`1`), drives the 5-Hour ring |
-| `buckets[].resetTime` | UTC ISO timestamp, displayed in local time as `今天 HH:mm`, `明天 HH:mm`, or `M月D日 HH:mm`, with a live countdown |
-| `buckets[].disabled` | `true` when the weekly quota is exhausted and the 5-Hour quota no longer applies; renders the disabled state and the explanatory tooltip |
-
-Pool matching order: exact/substring match against model names parsed from `description` → keyword match against `displayName` and `description` → first pool. If the API returns a single pool, it is used directly.
-
-### Ring Rendering Spec
-
-- Mount point: end of the left container of `.agy-composer-footer`, right after the model selector and before the "Unlimited" button.
-- SVG mirrors the native context ring: `viewBox="0 0 16 16"`, `14 × 14 px`, `r=6`, `stroke-width=2`, `stroke-linecap="round"`, rotated `-90°`; track uses `currentColor` at `opacity: 0.25`.
-- Circumference `C = 2πr ≈ 37.699`; for remaining fraction `r`, `stroke-dashoffset = C × (1 − r)`. `r = 1` draws a full ring; `r = 0` hides the progress arc entirely.
-- The progress arc animates with a `280 ms` transition. Under narrow containers the spacing shrinks, and in very narrow footers only the rings remain while text labels are hidden.
-
-| Remaining fraction | Color | Meaning |
-| --- | --- | --- |
-| `> 50%` | Gemini blue-violet gradient `#4285F4 → #7B61FF → #C084FC` | Healthy |
-| `20% < r ≤ 50%` | Amber `#F59E0B` | Moderate |
-| `0 < r ≤ 20%` | Red `#EA4335` | Low |
-| `disabled: true` | `currentColor`, overall opacity `0.42` | 5-Hour quota not applicable |
-| Missing or `null` | `currentColor`, overall opacity `0.45` | No data for this window |
-
-### Refresh Behavior
-
-- Foreground polling every `60 s`; drops to every `180 s` while the page is hidden.
-- Clicking either ring forces an immediate refresh.
-- When generation finishes (stop button disappears), a forced refresh runs `1.5 s` later.
-- A forced refresh also runs once a `resetTime` has passed, and on window focus, visibility restore, network online, and route changes.
-- The sidecar scans CDP targets every `2.5 s`; newly opened local pages are attached automatically.
-
-### Repository Layout
-
-```text
-antigravity-quota-rings/
-├─ plugin.json                         # Antigravity plugin manifest (name, version, description)
-├─ config.json                         # CDP port and polling intervals
-├─ sidecars/
-│  └─ quota_injector/
-│     ├─ sidecar.json                  # Sidecar launch descriptor (node main.mjs)
-│     ├─ main.mjs                      # CDP sessions, RPC fetch, debounce/cache, status, cleanup
-│     ├─ quota-core.mjs                # Pure logic: parsing, pool matching, ring math, time formatting
-│     └─ client-bundle.js              # Frontend: DOM mount, colored rings, tooltip, event-driven refresh
-├─ scripts/
-│  └─ manage.ps1                       # Status, port change, best-effort live unmount
-├─ skills/
-│  └─ quota-rings/
-│     └─ SKILL.md                      # Built-in Antigravity management skill
-├─ tests/
-│  └─ quota-core.test.mjs              # Node 24 native unit tests
-├─ .gitignore                          # Excludes runtime-status.json, backups/, user-settings.json, *.bak
-└─ README.md
-```
-
-### Installation
-
-#### Prerequisites
-
-1. **Node.js 24 or newer**, with `node` available on `PATH` (`sidecar.json` launches `node main.mjs`).
-2. **Google Antigravity desktop**, with support for plugins under `%USERPROFILE%\.gemini\config\plugins\` and sidecars.
-3. **Antigravity launched with a loopback CDP port** (default `9229`): append the flag to the desktop shortcut's target, or start the executable with:
-
-   ```text
-   Antigravity.exe --remote-debugging-port=9229
-   ```
-
-4. PowerShell 5.1+ (only for `scripts/manage.ps1`).
-
-#### Steps
-
-1. Clone the repository into the Antigravity plugins directory. The folder name must be `antigravity-quota-rings`:
-
-   ```powershell
-   $plugins = Join-Path $env:USERPROFILE ".gemini\config\plugins"
-   New-Item -ItemType Directory -Force -Path $plugins | Out-Null
-   git clone https://github.com/Geriste/antigravity-quota-rings.git (Join-Path $plugins "antigravity-quota-rings")
-   ```
-
-   Without Git: download the repository ZIP, rename the extracted folder to `antigravity-quota-rings`, and place it under `%USERPROFILE%\.gemini\config\plugins\`.
-
-2. Fully exit and restart Antigravity, making sure `--remote-debugging-port=9229` is present. The plugin host starts the sidecar automatically.
-3. Open any chat. Two rings labeled `周额度` (Weekly) and `五小时` (5-Hour) should appear to the right of the model selector. Hover for details.
-4. Optional: check sidecar status and the CDP endpoint.
-
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\antigravity-quota-rings\scripts\manage.ps1" -Action status
-   ```
-
-   In `runtime-status.json`, `state: "running"` means CDP is attached; `waiting_cdp` means the debugging port has not been found yet.
-
-### Configuration
-
-Defaults in `config.json`:
-
-| Field | Default | Range / Notes |
-| --- | --- | --- |
-| `cdpHost` | `127.0.0.1` | The sidecar always connects to loopback only |
-| `cdpPort` | `9229` | `1`–`65535`; must match the Antigravity launch flag |
-| `pollIntervalMs` | `60000` | Foreground poll interval, minimum `15000` ms |
-| `backgroundPollIntervalMs` | `180000` | Poll interval while hidden, minimum `30000` ms |
-| `targetPollIntervalMs` | `2500` | CDP target scan interval, minimum `1000` ms |
-
-To change the port:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\antigravity-quota-rings\scripts\manage.ps1" -Action set-port -Port 9230
-```
-
-Then restart Antigravity with the same port (`--remote-debugging-port=9230`) and restart the plugin.
-
-### Management Script
-
-| Action | Effect |
-| --- | --- |
-| `-Action status` | Prints the plugin path, CDP target URL, and `runtime-status.json` if present |
-| `-Action set-port -Port <port>` | Validates the port and updates `config.json` |
-| `-Action uninstall` | Best-effort calls `window.__aqrUnmount()` on every `http://127.0.0.1:<port>/...` page; **does not delete plugin files** |
-
-### Uninstall and Restore
-
-1. **Recommended**: disable or uninstall the plugin from Antigravity's plugin manager. The host terminates the sidecar, which removes the new-document script and calls `window.__aqrUnmount()`, clearing rings, tooltip, styles, timers, and listeners.
-2. **Manual cleanup**: try the live unmount first, then delete the plugin directory and restart Antigravity:
-
-   ```powershell
-   $root = "$env:USERPROFILE\.gemini\config\plugins\antigravity-quota-rings"
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\manage.ps1" -Action uninstall
-   Remove-Item -Recurse -Force $root
-   ```
-
-   The script's live unmount is best-effort. If the sidecar was force-killed before cleanup, restarting Antigravity clears any leftover injected script and UI.
-3. **Restore the launch flag**: if local debugging is no longer needed, remove `--remote-debugging-port=9229` from the Antigravity shortcut.
-
-### Running Tests
-
-Uses the Node.js 24 native test runner; no dependencies to install:
-
-```powershell
-node --test tests/quota-core.test.mjs
-```
-
-Coverage includes `stroke-dashoffset` mapping, Chinese/English effort-suffix normalization, dynamic quota-pool matching, model-list parsing, local reset-time formatting, and countdown formatting.
-
-### FAQ
-
-**Q1: No rings after installation.**
-Verify the folder path `%USERPROFILE%\.gemini\config\plugins\antigravity-quota-rings\`; `node --version` is v24+; Antigravity runs with `--remote-debugging-port=9229` and the port answers (`Invoke-RestMethod http://127.0.0.1:9229/json`); and `runtime-status.json` reports `state: "running"`. Restart Antigravity after installing or changing configuration.
-
-**Q2: The tooltip says data may be stale.**
-The last RPC attempt failed and the UI is showing the last successful cache (`stale: true`). The sidecar relies on `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` injected into its environment by the plugin host; make sure the plugin was started by Antigravity and the app is still running. Refocusing the window, clicking a ring, or reconnecting triggers a refresh.
-
-**Q3: Why is the 5-Hour ring dimmed?**
-When the weekly quota is exhausted, the API marks the 5-Hour bucket `disabled: true`. The plugin renders it in the native low-opacity disabled state, and the tooltip explains that the weekly quota is exhausted and shows the weekly reset time and countdown.
-
-**Q4: Do the rings follow model switches?**
-Yes. The frontend watches the model button text in the footer, strips reasoning-effort suffixes, matches it against each pool's model list, and re-renders the corresponding pool immediately. If a future API changes model names or group descriptions, update the matching logic in `quota-core.mjs` and `client-bundle.js`.
-
-**Q5: Port 9229 is busy or I want another port.**
-Run `manage.ps1 -Action set-port -Port <port>`, then restart Antigravity with `--remote-debugging-port=<port>`.
-
-**Q6: Does the plugin send quota or account data anywhere?**
-No. There are no external network calls, telemetry, or update checks. The sidecar talks only to loopback CDP and Antigravity's local Language Server RPC; the frontend receives only parsed quota numbers and time fields.
-
-**Q7: Why is the UI text Chinese?**
-In `v1.0.0` the ring labels (`周额度`, `五小时`) and tooltip copy are Simplified Chinese. Parsing, color thresholds, and refresh logic are language-independent.
-
-### Security Notes
-
-- **Loopback only**: the sidecar connects only to CDP on `127.0.0.1`. It listens on no ports and makes no LAN or internet connections.
-- **Credentials stay inside the sidecar process**: `ANTIGRAVITY_CSRF_TOKEN` is held in memory and sent only as a request header to the local Language Server RPC. It is never written to disk or `runtime-status.json`, never injected into the frontend, and never logged.
-- **Least-privilege frontend**: the injected script only gets the read-only `__aqrRequestQuota` channel and the `__aqrApplyQuota` push entry point. It renders numbers, percentages, and localized times; it does not read cookies, localStorage, or account data.
-- **No changes to the Antigravity installation directory**: changes live only in the running renderer DOM and the plugin's own folder, so app updates never overwrite original program files.
-- **Local debugging port risk**: `--remote-debugging-port` exposes debugging control over the renderer. Keep it bound to loopback, never forward or expose it to a LAN or the internet, and avoid leaving it enabled on shared or multi-user sessions. Remove the flag when the plugin is no longer used.
-- **Runtime artifacts**: `runtime-status.json` contains only sidecar state, CDP endpoint, attached target count, last successful fetch time, and error summary — no quota values or account identifiers. It is excluded from Git together with `backups/`, `user-settings.json`, and `*.bak`.
-- **Auditable**: all logic is plain text in a handful of files. No minification, no obfuscation, no third-party dependencies, and no install scripts run automatically.
-
-### Compatibility and Version Notes
-
-- `v1.0.0` targets Antigravity on Windows desktop and relies on the `.agy-composer-footer` DOM structure, the model button label inside it, the local CDP `/json` endpoint, and the `RetrieveUserQuotaSummary` response fields.
-- Antigravity upgrades do not overwrite this plugin. If an upgrade drops `--remote-debugging-port=9229` from the desktop shortcut, add the flag back.
-- If a future version renames DOM classes or RPC fields, only `client-bundle.js` or `quota-core.mjs` needs to be updated.
+MIT，详见 [LICENSE](LICENSE)。
