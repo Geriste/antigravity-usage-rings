@@ -46,7 +46,7 @@ switch ($Action) {
           $ws = New-Object System.Net.WebSockets.ClientWebSocket
           $ct = [System.Threading.CancellationToken]::None
           $ws.ConnectAsync([Uri]$p.webSocketDebuggerUrl, $ct).Wait()
-          $msg = '{"id":1,"method":"Runtime.evaluate","params":{"expression":"window.__aqrUnmount && window.__aqrUnmount();"}}'
+          $msg = '{"id":1,"method":"Runtime.evaluate","params":{"expression":"window.__aurUnmount && window.__aurUnmount();"}}'
           $bytes = [System.Text.Encoding]::UTF8.GetBytes($msg)
           $ws.SendAsync([ArraySegment[byte]]::new($bytes), [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $ct).Wait()
           $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, '', $ct).Wait()
