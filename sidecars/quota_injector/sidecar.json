@@ -1,0 +1,8 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Dual Quota Rings CDP Injector",
+  "description": "Injects native-styled Weekly and 5-Hour quota ring indicators into Antigravity's composer toolbar via localhost-only CDP.",
+  "has_web_ui": false
+}
